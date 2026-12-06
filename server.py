@@ -4,12 +4,29 @@ import os
 from datetime import date, datetime, timedelta, timezone
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import ValidationError
 
 import guide
 import rules
 
-mcp = MCPServer("moving-rules", instructions="이사 조건을 받아 신고 의무를 판정하고 날짜순 할 일 목록을 계산한다.")
+
+class Server(MCPServer):
+    async def call_tool(self, name, arguments, context=None):
+        try:
+            return await super().call_tool(name, arguments, context)
+        except UnexpectedToolError:
+            raise  # SDK가 이미 내용 없이 "Error executing tool"만 돌려준다
+        except ToolError as e:
+            # SDK 기본 메시지는 거절한 입력값(input_value)이나 도구 이름을 그대로 되돌려 줘서, 입력에 숨긴 지시문이 모델에게 다시 들어간다
+            if isinstance(e.__cause__, ValidationError):
+                fields = sorted({str(er["loc"][0]) for er in e.__cause__.errors() if er["loc"]})
+                raise ToolError(f"입력 형식이 맞지 않습니다({', '.join(fields)}). 도구 설명의 형식대로 넣거나, 모르는 값은 비워 두세요.") from None
+            raise ToolError("도구를 실행하지 못했습니다. 도구 이름과 입력을 확인하세요.") from None
+
+
+mcp = Server("moving-rules", instructions="이사 조건을 받아 신고 의무를 판정하고 날짜순 할 일 목록을 계산한다.")
 
 
 def _plan(
