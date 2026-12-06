@@ -11,6 +11,10 @@ from datetime import date, timedelta
 DO_WITH_EXCLUDED_GUN = ("강원", "충북", "충청북", "충남", "충청남", "전북", "전라북", "전남", "전라남", "경북", "경상북", "경남", "경상남")
 RENT_REPORT_DEPOSIT = 6000  # 만 원 초과
 RENT_REPORT_MONTHLY = 30  # 만 원 초과
+TAX_VIEW_DEPOSIT = 1000  # 만 원 초과면 임대인 동의 없이 미납세금 열람 (국세징수법 시행령 제97조, 지방세징수법 시행령 제8조)
+# HUG 전세보증금반환보증 상품개요(khug.or.kr, 2026-12-07 확인): 보증금 수도권 7억, 그 외 5억 원 이하
+HUG_LIMIT = {"metro": 70000, "other": 50000}
+METRO = ("서울", "인천", "경기")
 # 관공서 공휴일. 2027년은 민간 달력 두 곳(isyuday.com, foxcg.com)이 일치하는 목록, 2026-11 기준 노동절과 제헌절 포함
 # 2027년은 월력요항(2026-06-29 발표)과 대조함. 2028년은 한국천문연구원 달력자료(월력요항 발표 전, V1.0a).
 # shortcut: 2029년 공휴일은 없다, 2028년 월력요항이 나오면 2028년을 대조하고 2029년을 채운다.
@@ -230,8 +234,38 @@ def plan(
         if not balance_date:
             missing.append("잔금일")
     if not (today and paid < today):  # 잔금을 이미 치렀으면 의미가 없다
-        add(paid, "잔금 전 등기사항증명서 다시 확인", "권장", "소유자, 근저당권, 전세권이 계약 때와 같은지 잔금을 치르기 직전에 확인",
-            "인터넷등기소(iros.go.kr) 또는 무인발급기, 1통 1,000원")
+        # 임차인은 임대인의 밀린 세금도 같은 때 확인한다. 세금이 보증금보다 먼저 가져갈 수 있다
+        tax = renting and (deposit is None or deposit > TAX_VIEW_DEPOSIT)
+        # 세무서 방문이 필요해 세금 열람은 잔금 3일 전쯤(계약일보다 앞서지 않게), 등기부는 잔금 당일 한 번 더
+        when = max(paid - timedelta(days=3), contract_date or paid) if tax else paid
+        add(when, "잔금 전 등기사항증명서" + (", 임대인의 밀린 국세와 지방세 확인" if tax else " 다시 확인"), "권장",
+            "소유자, 근저당권, 전세권이 계약 때와 같은지 잔금을 치르기 직전에 확인"
+            + ((". 보증금이 1천만 원을 넘으면 " if deposit is None else ". ") + "계약한 뒤 임대차 기간이 시작하는 날까지 임대인 동의 없이 "
+               "밀린 세금을 열람할 수 있음(열람 사실은 임대인에게 통지). 밀린 세금은 집이 팔릴 때 보증금보다 먼저 가져갈 수 있음 "
+               "(국세징수법 제109조, 지방세징수법 제6조)" if tax else ""),
+            "인터넷등기소(iros.go.kr) 또는 무인발급기, 1통 1,000원"
+            + (". 세금 열람은 세무서와 새 집 시군구청에 임대차계약서와 신분증을 가지고. 등기부는 잔금 당일에 한 번 더" if tax else ""))
+    # 새 집 보증금 지키기: 잔금 전 임대인 세금 체납 확인, 입주 뒤 반환보증 가입
+    if deal_type == "전세" and not monthly_rent:
+        metro = sido.startswith(METRO) if sido else None
+        limit = HUG_LIMIT["metro" if metro else "other"] if metro is not None else None
+        if deposit and limit and deposit > limit:
+            judgments.append({"item": "전세보증금 반환보증(HUG)", "result": "가입 어려움",
+                              "reason": f"보증금 {_won(deposit)}이 {'수도권' if metro else '수도권 밖'} 한도 {_won(limit)}을 넘습니다."})
+        else:
+            start = max(paid, move_date)  # 잔금일과 전입신고일 중 늦은 날
+            try:
+                half = start.replace(year=start.year + 1)
+            except ValueError:  # 2월 29일
+                half = start.replace(year=start.year + 1, day=28)
+            last = half - timedelta(days=1)
+            judgments.append({"item": "전세보증금 반환보증(HUG)", "result": "가입 검토",
+                              "reason": "집주인이 보증금을 못 돌려줄 때 HUG가 대신 돌려주는 보증입니다. 가입 조건과 신청 기한이 있습니다."})
+            add(start + timedelta(days=7), f"전세보증금 반환보증 가입 신청 (2년 계약이면 늦어도 {last.isoformat()}까지)", "권장",
+                "신청 기한은 잔금일과 전입신고일 중 늦은 날부터 전세계약기간의 1/2이 지나기 전. 조건: 계약기간 1년 이상, 공인중개사를 통한 계약서, "
+                "전입신고와 확정일자, 보증금과 선순위채권을 더해 주택가격의 90% 이내이고 선순위채권은 60% 이내, "
+                "보증금 수도권 7억 원, 그 외 5억 원 이하 (주택도시보증공사 전세보증금반환보증)" + guess,
+                "주택도시보증공사(HUG) 지사나 위탁은행, 또는 안심전세 앱, 네이버페이, 카카오페이, 토스")
     if current_lease_end:
         add(move_date, "지금 집 보증금을 다 돌려받았는지 확인", "권장",
             "보증금을 다 받지 못하고 이사하면 대항력과 우선변제권을 잃을 수 있음. 못 받았다면 임차권등기가 된 뒤 이사 (주택임대차보호법 제3조의3)",
@@ -411,4 +445,19 @@ if __name__ == "__main__":  # 기획서 테스트 시나리오와 같은 값으�
     assert w(c)["지금 집 임대인에게 퇴거(갱신 거절) 통지"] == ""  # 2027-01-31(일)이지만 임대인 통지는 기관이 아니다
     assert w(b)["관리사무소에 승강기 사용 예약, 관리비 정산과 장기수선충당금 납부 내역 요청"] == ""  # 권장 항목은 쉬는 날 경고를 하지 않는다
     assert "기관이 쉽니다" in e["calendar_ics"]
+    # 보증금 지키기: 미납세금 열람(1천만 원 초과), HUG 반환보증(전세, 수도권 7억, 그 외 5억)
+    t = lambda r: {x["title"].split(" (")[0]: x for x in r["tasks"]}
+    j = lambda r: {x["item"]: x["result"] for x in r["judgments"]}
+    s = plan(d(2027, 3, 31), "전세", contract_date=d(2027, 1, 10), deposit=20000, sido="부산", balance_date=d(2027, 3, 31))
+    assert t(s)["잔금 전 등기사항증명서, 임대인의 밀린 국세와 지방세 확인"]["date"] == "2027-03-28"
+    assert j(s)["전세보증금 반환보증(HUG)"] == "가입 검토"
+    assert t(s)["전세보증금 반환보증 가입 신청"]["date"] == "2027-04-07" and "2028-03-30까지" in [x["title"] for x in s["tasks"] if "반환보증" in x["title"]][0]
+    assert "(2년 계약이면 늦어도 2029-02-27까지)" in " ".join(x["title"] for x in plan(d(2028, 2, 29), "전세")["tasks"])  # 윤년
+    assert j(plan(d(2027, 3, 31), "전세", deposit=60000, sido="부산"))["전세보증금 반환보증(HUG)"] == "가입 어려움"
+    assert j(plan(d(2027, 3, 31), "전세", deposit=60000, sido="경기"))["전세보증금 반환보증(HUG)"] == "가입 검토"
+    assert "전세보증금 반환보증(HUG)" not in j(a)  # 월세
+    assert "잔금 전 등기사항증명서 다시 확인" in t(plan(d(2027, 1, 15), "월세", deposit=500, monthly_rent=50))  # 1천만 원 이하는 세금 열람 없음
+    assert "보증금이 1천만 원을 넘으면" in t(plan(d(2027, 1, 15), "월세"))["잔금 전 등기사항증명서, 임대인의 밀린 국세와 지방세 확인"]["basis"]
+    assert t(plan(d(2027, 3, 31), "전세", contract_date=d(2027, 3, 30), deposit=20000))["잔금 전 등기사항증명서, 임대인의 밀린 국세와 지방세 확인"]["date"] == "2027-03-30"  # 계약일보다 앞서지 않는다
+    assert "·" not in str(s)
     print("ok")
