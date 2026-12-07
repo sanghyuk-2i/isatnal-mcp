@@ -177,7 +177,7 @@ def plan(
     today: date | None = None,  # 주면 이미 지난 날짜를 경고한다. 없으면 결과가 오늘과 무관하다
 ) -> dict:
     renting = deal_type in ("전세", "월세")
-    moved = bool(today and move_date < today)  # 이미 이사했으면 이사 전에만 의미 있는 준비 항목은 뺀다
+    moved = bool(today and move_date <= today)  # 이사 당일이나 그 뒤면 이사 전에만 의미 있는 준비 항목은 뺀다
     tasks, judgments, missing = [], [], []
     notice_draft = None
 
@@ -246,12 +246,13 @@ def plan(
             "인터넷등기소(iros.go.kr) 또는 무인발급기, 1통 1,000원"
             + (". 세금 열람은 세무서와 새 집 시군구청에 임대차계약서와 신분증을 가지고. 등기부는 잔금 당일에 한 번 더" if tax else ""))
     # 새 집 보증금 지키기: 잔금 전 임대인 세금 체납 확인, 입주 뒤 반환보증 가입
-    if deal_type == "전세" and not monthly_rent:
+    if deal_type == "전세" and not monthly_rent and deposit != 0:
         metro = sido.startswith(METRO) if sido else None
-        limit = HUG_LIMIT["metro" if metro else "other"] if metro is not None else None
-        if deposit and limit and deposit > limit:
+        # 지역을 모르면 큰 한도(수도권)로 본다. 그것도 넘으면 어디서든 어렵다
+        limit = HUG_LIMIT["other" if metro is False else "metro"]
+        if deposit and deposit > limit:
             judgments.append({"item": "전세보증금 반환보증(HUG)", "result": "가입 어려움",
-                              "reason": f"보증금 {_won(deposit)}이 {'수도권' if metro else '수도권 밖'} 한도 {_won(limit)}을 넘습니다."})
+                              "reason": f"보증금 {_won(deposit)}이 {'수도권 밖' if metro is False else '수도권'} 한도 {_won(limit)}을 넘습니다."})
         else:
             start = max(paid, move_date)  # 잔금일과 전입신고일 중 늦은 날
             try:
@@ -260,7 +261,8 @@ def plan(
                 half = start.replace(year=start.year + 1, day=28)
             last = half - timedelta(days=1)
             judgments.append({"item": "전세보증금 반환보증(HUG)", "result": "가입 검토",
-                              "reason": "집주인이 보증금을 못 돌려줄 때 HUG가 대신 돌려주는 보증입니다. 가입 조건과 신청 기한이 있습니다."})
+                              "reason": "집주인이 보증금을 못 돌려줄 때 HUG가 대신 돌려주는 보증입니다. 가입 조건과 신청 기한이 있습니다."
+                              + (" 수도권 밖이면 보증금 한도가 5억 원이라 어렵습니다." if metro is None and deposit and deposit > HUG_LIMIT["other"] else "")})
             add(start + timedelta(days=7), f"전세보증금 반환보증 가입 신청 (2년 계약이면 늦어도 {last.isoformat()}까지)", "권장",
                 "신청 기한은 잔금일과 전입신고일 중 늦은 날부터 전세계약기간의 1/2이 지나기 전. 조건: 계약기간 1년 이상, 공인중개사를 통한 계약서, "
                 "전입신고와 확정일자, 보증금과 선순위채권을 더해 주택가격의 90% 이내이고 선순위채권은 60% 이내, "
@@ -270,7 +272,7 @@ def plan(
         add(move_date, "지금 집 보증금을 다 돌려받았는지 확인", "권장",
             "보증금을 다 받지 못하고 이사하면 대항력과 우선변제권을 잃을 수 있음. 못 받았다면 임차권등기가 된 뒤 이사 (주택임대차보호법 제3조의3)",
             "임대인, 못 받았으면 관할 지방법원에 임차권등기명령 신청")
-    if deal_type == "월세" or (monthly_rent or 0) > 0:
+    if deal_type == "월세" or (renting and (monthly_rent or 0) > 0):
         add(None, "월세 세액공제 챙기기", "권장",
             "무주택 세대주이고 총급여 8천만 원 이하 등 요건을 갖추면 낸 월세의 15%(총급여 5천500만 원 이하는 17%)를 공제, 월세 연 1천만 원 한도 "
             "(조세특례제한법 제95조의2)", "다음 해 연말정산 때 회사, 또는 5월 종합소득세 신고")
@@ -341,6 +343,10 @@ if __name__ == "__main__":  # 기획서 테스트 시나리오와 같은 값으�
     assert rent_report("월세", None, None, "서울", "마포구")[0] is None
     assert [j["item"] for j in plan(d(2027, 1, 15), "매매")["judgments"]] == ["부동산 거래 신고"]
     assert _months_before(d(2027, 4, 30), 2) == d(2027, 2, 28)
+    hug = lambda **k: {j["item"]: j["result"] for j in plan(d(2027, 5, 1), "전세", **k)["judgments"]}.get("전세보증금 반환보증(HUG)")
+    assert hug(deposit=80000) == "가입 어려움" and hug(deposit=0) is None and hug(deposit=60000) == "가입 검토"
+    assert not any("세액공제" in t["title"] for t in plan(d(2027, 5, 1), "매매", monthly_rent=50)["tasks"])
+    assert not any("이사업체" in t["title"] for t in plan(d(2027, 5, 1), "월세", today=d(2027, 5, 1))["tasks"])  # 오늘 이사
     c = plan(d(2027, 3, 31), "전세", current_lease_end=d(2027, 3, 31))
     assert c["tasks"][0]["date"] == "2027-01-31" and "2027-03-31" in c["notice_draft"]
     assert a["notice_draft"] is None

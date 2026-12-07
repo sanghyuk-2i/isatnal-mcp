@@ -70,6 +70,14 @@ def _plan(
         contract, balance = past(contract_date), past(balance_date)
     except ValueError:
         return {"error": "날짜는 YYYY-MM-DD 또는 MM-DD 형식이어야 합니다. 정확한 날짜를 모르면 사용자에게 되물으세요."}
+    if move > today + timedelta(days=1095):  # 공휴일 표도 2028년까지라 먼 미래는 잘못 들었을 가능성이 크다
+        return {"error": f"이사일({move})이 3년 넘게 남았습니다. 사용자에게 날짜를 다시 확인하세요."}
+    # 계약일과 잔금일이 이사일보다 늦거나 2년 넘게 앞서면 잘못 들었을 가능성이 커서 계산하지 않고 되묻게 한다
+    for label, d in (("계약일", contract), ("잔금일", balance)):
+        if d and not move - timedelta(days=730) <= d <= move:
+            return {"error": f"{label}({d})이 이사일({move})보다 늦거나 2년 넘게 앞섭니다. 사용자에게 날짜를 다시 확인하세요."}
+    if lease_end and abs((lease_end - move).days) > 365:
+        return {"error": f"지금 집 계약 만료일({lease_end})이 이사일({move})과 1년 넘게 떨어져 있습니다. 사용자에게 날짜를 다시 확인하세요."}
     return rules.plan(
         move, deal_type, contract, lease_end, deposit_manwon, monthly_rent_manwon,
         sido, sigungu, apartment, has_car, regional_plate_other_sido, has_school_child, city_gas, internet,
